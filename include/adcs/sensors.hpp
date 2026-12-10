@@ -23,7 +23,7 @@ private:
 };
 
 // Star tracker: body attitude with small-angle noise in body axes
-// (boresight along body +z, so the z/roll sigma is larger). It returns no
+// (boresight along body -z, away from the Earth, so the z/roll sigma is larger). It returns no
 // solution above maxRate or inside an outage window.
 struct StarTrackerParams {
     Vec3 sigma = vec3(10.0 * kArcsec, 10.0 * kArcsec, 60.0 * kArcsec);

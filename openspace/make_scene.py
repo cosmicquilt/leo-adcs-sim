@@ -23,6 +23,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import osgeom as g  # noqa: E402
 import scenes  # noqa: E402
+from satmodel import FINISHES, write_model  # noqa: E402
 
 BUILD = HERE / "build"
 SAT1_WINDOWS = [(0.0, 1700.0), (11700.0, 13400.0)]  # s of SAT-1 sim time exported at 1 s
@@ -44,63 +45,6 @@ def user_dir() -> Path:
 
 
 # ---------------------------------------------------------------- model
-
-def write_model(path: Path, mtl_override=None):
-    """A 50 kg-class bus: 0.5 x 0.5 x 0.7 m box, two deployed panels along body
-    y, and a camera barrel on +z (the boresight). Body axes = model axes, m."""
-    verts, faces, mats = [], [], []
-
-    def box(c, half, mat):
-        c, half = np.array(c), np.array(half)
-        base = len(verts)
-        for sx in (-1, 1):
-            for sy in (-1, 1):
-                for sz in (-1, 1):
-                    verts.append(c + half * [sx, sy, sz])
-        quads = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
-        for qd in quads:
-            faces.append((mat, [base + i for i in qd]))
-
-    def cylinder(c, r, half_len, mat, n=24):
-        base = len(verts)
-        for k in range(n):
-            a = 2 * math.pi * k / n
-            for z in (-half_len, half_len):
-                verts.append(np.array([c[0] + r * math.cos(a), c[1] + r * math.sin(a), c[2] + z]))
-        for k in range(n):
-            a0, a1 = base + 2 * k, base + 2 * ((k + 1) % n)
-            faces.append((mat, [a0, a1, a1 + 1, a0 + 1]))
-        faces.append((mat, [base + 2 * k + 1 for k in range(n)]))
-        faces.append((mat, [base + 2 * k for k in reversed(range(n))]))
-
-    box((0, 0, 0), (0.25, 0.25, 0.35), "bus")
-    box((0, 0.95, 0), (0.30, 0.68, 0.01), "panel")
-    box((0, -0.95, 0), (0.30, 0.68, 0.01), "panel")
-    box((0, 0.27, 0), (0.03, 0.02, 0.03), "bus")
-    box((0, -0.27, 0), (0.03, 0.02, 0.03), "bus")
-    cylinder((0.0, 0.0, 0.47), 0.11, 0.12, "camera")
-    cylinder((0.0, 0.0, 0.595), 0.075, 0.006, "lens")
-    box((0.18, 0.18, 0.37), (0.04, 0.04, 0.02), "tracker")   # star tracker head
-    box((-0.15, 0.1, -0.37), (0.06, 0.06, 0.02), "bus")      # antenna patch
-
-    mtl = {"bus": (0.80, 0.62, 0.25), "panel": (0.08, 0.12, 0.30), "camera": (0.10, 0.10, 0.11),
-           "lens": (0.30, 0.45, 0.60), "tracker": (0.85, 0.85, 0.85)}
-    if mtl_override:
-        mtl = {k: mtl_override for k in mtl}
-    with open(path.with_suffix(".mtl"), "w") as f:
-        for name, kd in mtl.items():
-            f.write(f"newmtl {name}\nKa 0.1 0.1 0.1\nKd {kd[0]} {kd[1]} {kd[2]}\nKs 0.3 0.3 0.3\nNs 30\n\n")
-    with open(path, "w") as f:
-        f.write(f"mtllib {path.with_suffix('.mtl').name}\n")
-        for v in verts:
-            f.write(f"v {v[0]:.4f} {v[1]:.4f} {v[2]:.4f}\n")
-        cur = None
-        for mat, idx in faces:
-            if mat != cur:
-                f.write(f"usemtl {mat}\n")
-                cur = mat
-            f.write("f " + " ".join(str(i + 1) for i in idx) + "\n")
-
 
 def write_marker(path: Path, rgb):
     n = 128
@@ -184,6 +128,8 @@ def timeline_translation(jd, pos):
 
 
 def timeline_rotation(jd, quats):
+    """quats are (w, x, y, z). OpenSpace 0.22 documents that order too, but its StaticRotation
+    reads the four numbers as (x, y, z, w), so that is how they are written."""
     rows = []
     prev = None
     for j, q in zip(jd, quats):
@@ -191,7 +137,7 @@ def timeline_rotation(jd, quats):
         if prev is not None and q @ prev < 0:
             q = -q  # keep the sign continuous so slerp takes the short way
         prev = q
-        rows.append(f'      ["{g.utc_string(j)}"] = {{ Type = "StaticRotation", Rotation = {lua_vec(q, "{:.8f}")} }}')
+        rows.append(f'      ["{g.utc_string(j)}"] = {{ Type = "StaticRotation", Rotation = {lua_vec(np.roll(q, -1), "{:.8f}")} }}')
     return '{\n    Type = "TimelineRotation",\n    Keyframes = {\n' + ",\n".join(rows) + "\n    }\n  }"
 
 
@@ -213,6 +159,8 @@ def node(ident, parent, translation=None, rotation=None, renderable=None, gui_na
 def write_asset(folder: Path, sat1: dict, cons: list[dict]):
     nodes = []
 
+    shadowed = []  # spacecraft models that self-shadow from the Sun
+
     def add(ident, *a, **k):
         nodes.append((ident, node(ident, *a, **k)))
 
@@ -220,15 +168,21 @@ def write_asset(folder: Path, sat1: dict, cons: list[dict]):
     Type = "RenderableModel",
     GeometryFile = asset.resource("adcs_sat.obj"),
     ModelScale = 1.0,
-    LightSources = { sun.LightSource },
+    -- Sun, plus a dim fill from the Earth below (Earthshine)
+    LightSources = { sun.LightSource,
+                     { Type = "SceneGraphLightSource", Identifier = "Earthshine", Node = "NADIR", Intensity = 0.35 } },
+    CastShadow = true,
     PerformShading = true,
     EnableFaceCulling = false,
+    SpecularPower = 30.0,
+    SpecularIntensity = 1.2,
     AmbientIntensity = 0.25
   }"""
 
     def line(start, end, color, width=2.0):
         return (f'{{\n    Type = "RenderableNodeLine",\n    StartNode = "{start}",\n    EndNode = "{end}",\n'
-                f"    Color = {lua_vec(color, '{:.3f}')},\n    LineWidth = {width}\n  }}")
+                f"    Color = {lua_vec(color, '{:.3f}')},\n    LineWidth = {width},\n"
+                '    RenderBinMode = "PostDeferredTransparent"\n  }')  # after the atmosphere pass, like the site
 
     def label(text, size=3.7, minmax=(10, 26)):
         # Size is log10 of the text scale. OpenSpace culls a label taller than the
@@ -247,19 +201,43 @@ def write_asset(folder: Path, sat1: dict, cons: list[dict]):
         sid = "ADCS_" + sat["name"].replace("-", "")
         pos = sid + "_Pos"
         add(pos, "EarthInertial", translation=timeline_translation(sat["jd"], sat["r"]), hidden=True)
-        add(sid, pos, rotation=timeline_rotation(sat["jd"], sat["q"]), renderable=model, gui_name=sat["name"])
+        # Direction of the Earth for the lighting. OpenSpace 0.22's SceneGraphLightSource subtracts the
+        # camera position once too often, so a light on the Earth itself would shine from the Sun's
+        # side. The error is about 2 au, which is nothing next to a node this far (7e14 m) toward nadir.
+        add(sid + "_Nadir", pos, translation=timeline_translation(sat["jd"], -1e8 * sat["r"]), hidden=True)
+        # one model per shader; the foil rides on the body node and inherits its attitude.
+        # Both shaders need the Sun and the Earth as lights 0 and 1
+        for finish, (_, shader) in FINISHES.items():
+            part = model.replace("NADIR", sid + "_Nadir").replace("adcs_sat.obj", f"adcs_sat_{finish}.obj").replace(
+                "ModelScale = 1.0,", f'ModelScale = 1.0, FragmentShader = asset.resource("{shader}"),').replace(
+                "SpecularPower = 30.0", "SpecularPower = 1.0").replace("SpecularIntensity = 1.2", "SpecularIntensity = 1.0")
+            # Shadows only on SAT-1, the one seen up close: each shadow group allocates a
+            # depth map at 4x the render resolution, too much GPU memory for five of them.
+            # The constellation is only seen from far away: 32-pixel textures, and the array
+            # turned for its orbit.
+            if not is_main:
+                part = part.replace("CastShadow = true", "CastShadow = false").replace(
+                    f"adcs_sat_{finish}.obj", f"adcs_sat_far_{'body_noon' if finish == 'body' else finish}.obj")
+            ident = sid if finish == "body" else f"{sid}_{finish.capitalize()}"
+            if finish == "body":
+                add(sid, pos, rotation=timeline_rotation(sat["jd"], sat["q"]), renderable=part, gui_name=sat["name"])
+            else:
+                add(ident, sid, renderable=part, hidden=True)
+            if is_main:
+                shadowed.append(ident)
         add(sid + "_Label", pos, renderable=label(sat["name"]), hidden=True)
         add(sid + "_Foot", "EarthInertial", translation=timeline_translation(sat["jd"], sat["foot"]), hidden=True)
         # NodeLine adds its own node's world transform to the endpoints, so it sits at Root
         add(sid + "_Beam", "Root", renderable=line(pos, sid + "_Foot", (1.0, 1.0, 1.0)), gui_name=sat["name"] + " boresight")
         if "q_ghost" in sat:
-            ghost_model = model.replace("adcs_sat.obj", "adcs_ghost.obj").replace(
-                "AmbientIntensity = 0.25", "AmbientIntensity = 0.6,\n    Opacity = 0.55")
+            ghost_model = model.replace("NADIR", sid + "_Nadir").replace("adcs_sat.obj", "adcs_ghost.obj").replace(
+                "AmbientIntensity = 0.25", "AmbientIntensity = 0.6,\n    Opacity = 0.12").replace(
+                "CastShadow = true", "CastShadow = false").replace("SpecularIntensity = 1.2", "SpecularIntensity = 0.0")
             add(sid + "_Ghost", pos, rotation=timeline_rotation(sat["jd"], sat["q_ghost"]), renderable=ghost_model,
                 gui_name=sat["name"] + " MEKF estimate (error x100)")
             gb = g.quat_to_dcm(sat["q_ghost"])[:, :, 2] * 4.0
             add(sid + "_GhostTip", pos, translation=timeline_translation(sat["jd"], gb), hidden=True)
-            add(sid + "_GhostBeam", "Root", renderable=line(pos, sid + "_GhostTip", (0.96, 0.45, 0.19), 2.5),
+            add(sid + "_GhostBeam", "Root", renderable=line(pos, sid + "_GhostTip", (0.839, 0.373, 0.976), 2.5),
                 gui_name="estimated boresight (error x100)")
         if "b_dir" in sat:
             add(sid + "_BTip", pos, translation=timeline_translation(sat["jd"], sat["b_dir"] * ARROW_LEN),
@@ -286,6 +264,10 @@ def write_asset(folder: Path, sat1: dict, cons: list[dict]):
         body.append(f"local {ident} = {txt}\n")
     body.append("asset.onInitialize(function()")
     body += [f"  openspace.addSceneGraphNode({ident})" for ident, _ in nodes]
+    # each spacecraft (all its finish parts) is its own shadow group, so its shadow map is fitted to it alone;
+    # the model samples that map, which gives self-shadowing (wings onto the bus)
+    body += [f'  openspace.registerShadowcaster(sun.SunCenter.Identifier, "{i}", "Earth", "{i.split("_")[0] + "_" + i.split("_")[1]}")'
+             for i in shadowed]
     body.append("end)\n\nasset.onDeinitialize(function()")
     body += [f"  openspace.removeSceneGraphNode({ident})" for ident, _ in reversed(nodes)]
     body.append("end)\n")
@@ -331,7 +313,9 @@ def main():
     folder = user_dir() / "data" / "assets" / "adcs"
     folder.mkdir(parents=True, exist_ok=True)
     write_model(folder / "adcs_sat.obj")
-    write_model(folder / "adcs_ghost.obj", mtl_override=(0.96, 0.45, 0.19))
+    for _, shader in FINISHES.values():
+        (folder / shader).write_text((Path(__file__).parent / shader).read_text())
+    write_model(folder / "adcs_ghost.obj", mtl_override=(0.839, 0.373, 0.976))
     write_marker(folder / "site.png", (230, 60, 50))
     write_asset(folder, sat1, cons)
     write_profile(user_dir() / "data" / "profiles" / "adcs.profile", g.et_from_jd(jd1))

@@ -23,7 +23,7 @@ sys.path.insert(0, str(HERE.parent / "python"))
 import adcs_harness as h  # noqa: E402
 import osgeom as g  # noqa: E402
 
-# Ground site: northern Sierra Nevada foothills, California (a wildfire-prone area).
+# Ground site: northern Sierra Nevada foothills, California.
 SITE = {"lat": 39.76, "lon": -121.62, "name": "target site"}
 CONSTELLATION_EPOCH = datetime(2026, 8, 15, 19, 0, 0, tzinfo=timezone.utc)
 PASS_AFTER = 600.0     # s after the epoch when the first satellite passes the site

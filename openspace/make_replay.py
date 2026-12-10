@@ -24,8 +24,10 @@ sys.path.insert(0, str(HERE))
 import osgeom as g  # noqa: E402
 import scenes  # noqa: E402
 from make_scene import BUILD, CONS_NAMES, user_dir  # noqa: E402
+from satmodel import FINISHES  # noqa: E402
 
 FPS = 30
+CLOSE = 5.0  # m: camera distance for the close-up beats (wingspan 3.1 m, field arrows 2.2 m)
 SP = "openspace.setPropertyValueSingle"
 
 
@@ -83,25 +85,26 @@ def main():
                        "look": look_shift[0] * ah + look_shift[1] * rh + look_shift[2] * nh, "up": rh,
                        "beat": beat, "sat": "SAT-1", "t": t})
 
-    sat1_all = [sat_id("SAT-1"), sat_id("SAT-1") + "_Beam"]  # beam hidden until the slew
+    parts = tuple("" if f == "body" else "_" + f.capitalize() for f in FINISHES)  # one model per shader
+    sat1_all = [sat_id("SAT-1") + x for x in parts] + [sat_id("SAT-1") + "_Beam"]  # beam hidden until the slew
     sat1_extras = [sat_id("SAT-1") + x for x in ("_BArrow", "_MArrow")]
-    cons_all = [sat_id(n) + x for n in CONS_NAMES for x in ("", "_Beam", "_Label")]
+    cons_all = [sat_id(n) + x for n in CONS_NAMES for x in parts + ("_Beam", "_Label")]
 
     # ---- Title (3 s): tumbling at 1x
     ghost = [sat_id("SAT-1") + "_Ghost", sat_id("SAT-1") + "_GhostBeam"]
     at_frame(*[enabled(i, True) for i in sat1_all + sat1_extras],
              *[enabled(i, False) for i in cons_all + ghost + [sat_id("SAT-1") + "_Beam", sat_id("SAT-1") + "_Label",
                                                               "ADCS_Site"]])
-    view = np.array([-0.75, 0.32, 0.58])
+    view = np.array([0.61, 0.32, 0.73])  # wings broadside and sunlit in the opening shot
     t = 0.0
     for _ in range(3 * FPS):
-        sat1_frame(t, "title", 7.0, view)
+        sat1_frame(t, "title", CLOSE, view)
         t += 1.0 / FPS
 
     # ---- Detumble: simulation time paced so the body turns at most ~160 deg/s on screen
     while t < detumble_end + 30:
         w = max(math.degrees(s1.at("w", t)), 0.3)
-        sat1_frame(t, "detumble", 7.0, view)
+        sat1_frame(t, "detumble", CLOSE, view)
         t += min(160.0 / w, 120.0) / FPS
     # ---- Acquire and slew to nadir at 30x, the camera easing back and round
     t0, t1 = t, locked + 60
@@ -110,7 +113,7 @@ def main():
     for k in range(n):
         u = g.smooth(k / n)
         view_k = (1 - u) * view + u * np.array([-0.55, 0.15, 0.82])
-        sat1_frame(t0 + (t1 - t0) * k / n, "slew", 7.0 + 25.0 * u, view_k)
+        sat1_frame(t0 + (t1 - t0) * k / n, "slew", CLOSE + (32.0 - CLOSE) * u, view_k)
     t = t1
     # ---- Pull back to orbit (5 s at 60x): distance 32 m -> 2,500 km, log-spaced
     n = 5 * FPS
@@ -121,12 +124,12 @@ def main():
         view_k = (1 - u) * np.array([-0.55, 0.15, 0.82]) + u * np.array([-0.35, 0.55, 0.75])
         sat1_frame(t + 60.0 * k / FPS, "orbit", dist, view_k)
 
-    # ---- Outage (100x): the MEKF estimate as an orange ghost, its error drawn 100x larger
+    # ---- Outage (100x): the MEKF estimate as a purple ghost, its error drawn 100x larger
     at_frame(enabled(sat_id("SAT-1") + "_Label", False), *[enabled(i, True) for i in ghost])
     t0, t1 = 11850.0, 13150.0
     n = int((t1 - t0) / 100 * FPS)
     for k in range(n):
-        sat1_frame(t0 + (t1 - t0) * k / n, "outage", 8.0, np.array([0.15, 0.25, 1.0]),
+        sat1_frame(t0 + (t1 - t0) * k / n, "outage", CLOSE + 0.8, np.array([0.15, 0.25, 1.0]),
                    look_shift=np.array([0.0, -0.6, 0.0]))
 
     # ---- Constellation pass over the site (30x), camera fixed relative to the ground
