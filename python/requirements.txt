@@ -1,4 +1,5 @@
-numpy
-scipy
-matplotlib
-pillow
+# Pinned so that results and CI are reproducible. Tested with Python 3.12 (CI, Docker) and 3.14.
+numpy==2.3.5
+scipy==1.18.1
+matplotlib==3.11.0
+pillow==12.2.0

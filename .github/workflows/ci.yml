@@ -18,3 +18,20 @@ jobs:
       - name: harness smoke test
         run: |
           python -c "import sys; sys.path.insert(0, 'python'); import adcs_harness as h; r = h.run({'duration': 3000}); print(r.summary)"
+
+  ascent:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r python/requirements-dev.txt
+      - run: python -m pytest ascent/tests -q
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t leo-adcs-sim .
+      - run: docker run --rm leo-adcs-sim

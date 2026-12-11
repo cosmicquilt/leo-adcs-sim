@@ -32,9 +32,16 @@ A point-mass ascent model of a generic two-stage launcher to a 550 km, 97.6° su
 ## Run
 
 ```
-pip install -r python/requirements.txt
+pip install -r python/requirements-dev.txt   # pinned, with pytest
 python -m pytest ascent/tests -q     # about 1.5 minutes
 python ascent/study.py               # about 10 minutes
+```
+
+Or in Docker, which also builds the C++ simulator and runs its tests:
+
+```
+docker build -t leo-adcs-sim .
+docker run --rm leo-adcs-sim
 ```
 
 ## Limits

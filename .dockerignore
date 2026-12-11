@@ -1,0 +1,6 @@
+.git
+build/
+openspace/build/
+media/
+**/__pycache__/
+*.csv
