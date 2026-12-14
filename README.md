@@ -1,6 +1,6 @@
 # leo-adcs-sim
 
-Attitude determination and control (ADCS) simulation for a ~50 kg LEO smallsat, written in C++17, with a Python analysis harness and an OpenSpace replay of the results.
+Attitude determination and control (ADCS) simulation for a ~50 kg LEO smallsat, written in C++17, with a Python analysis harness and an OpenSpace replay of the results. A separate [ascent study](#ascent-study) works out what a first-stage landing reserve costs in payload on the launch into the same orbit.
 
 ![OpenSpace replay: four satellites take turns tracking a ground site](media/adcs_replay.gif)
 
@@ -47,6 +47,18 @@ Monte Carlo over 30 seeds, with random initial attitude, tumble direction and gy
 - In a 15-minute star-tracker outage, knowledge error p95 rises to a median of 869″. In the worst of 12 cases, only 78% of errors stay inside the filter's 3σ.
 
 Full tables are in [`results/summary.md`](results/summary.md). The scenario, models, outage study and OpenSpace steps are in [`docs/details.md`](docs/details.md).
+
+## Ascent study
+
+[`ascent/`](ascent/) is a Python point-mass ascent model of a generic two-stage launcher to the same 550 km, 97.6° sun-synchronous orbit, with the steering and payload optimized by SLSQP. It asks how much payload the first stage gives up when it keeps propellant for a landing:
+
+| Recovery mode | Payload | Lost vs expendable |
+|---|---|---|
+| Expendable | 13.3 t | — |
+| Downrange landing | 11.4 t | 1.9 t (14%) |
+| Return to launch site | 8.0 t | 5.3 t (40%) |
+
+The downrange loss stays between 10% and 19% over the assumptions swept. The decision memo is [`ascent/MEMO.md`](ascent/MEMO.md), and how to run it is in [`ascent/README.md`](ascent/README.md).
 
 ## Limitations
 
